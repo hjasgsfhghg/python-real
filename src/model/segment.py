@@ -1,6 +1,20 @@
 import cv2
 import numpy as np
 
+# YCrCb 三通道的肤色阈值（顺序是 Y, Cr, Cb，不是 RGB）
+LOWER = [0, 133, 77]
+UPPER = [255, 173, 127]
+
+
+def set_thresholds(lower, upper):
+    global LOWER, UPPER
+    LOWER = [int(v) for v in lower]
+    UPPER = [int(v) for v in upper]
+
+
+def get_thresholds():
+    return list(LOWER), list(UPPER)
+
 def normalize_light(image):
     mean = np.array(cv2.mean(image)[0:3], dtype=np.float32)
     gain = np.clip(128 / np.maximum(mean, 1), 0.1, 3)
@@ -31,8 +45,10 @@ def segment(image):
     # 转换色彩空间
     ycrcb = cv2.cvtColor(light_corrected, cv2.COLOR_BGR2YCrCb)
     # 提取遮罩
-    mask = cv2.inRange(ycrcb, (0, 133, 77), (255, 173, 127))
+    mask = cv2.inRange(ycrcb, tuple(LOWER), tuple(UPPER))
+    # cv2.imshow("mask", mask)
     mask = clean_mask(mask)
+    # cv2.imshow("clean_mask", mask)
     return mask
 
 if __name__ == "__main__":

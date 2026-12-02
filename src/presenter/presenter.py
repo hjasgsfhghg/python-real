@@ -1,7 +1,7 @@
 """Presenter：唯一的胶水层，同时认识 view 和 model，两者互不 import。
 
 职责：
-1. 把 view 的 6 个信号翻译成 model 的调用；
+1. 把 view 的 6 个信号翻译成 model 的调用（采集 / 识别 / 训练三者互斥）；
 2. 用 QTimer(33ms) 驱动摄像头主循环，把画面、棋盘、状态推回 view；
 3. 训练放到 QThread 里跑，进度通过信号回主线程刷界面。
 
@@ -17,6 +17,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
 from model.capture import Camera, Capture
 from model.connect_four import ConnectFourGame
+from model.segment import get_thresholds, segment, set_thresholds
 
 # 数据与训练产物都归 model 层：dataset 由 capture 写、dataset.py 读，
 # model.pth 由 train 写、recognizer 读，所以和 model 代码放在一起。
@@ -29,8 +30,6 @@ MODEL_PATH = MODEL_DIR / "model.pth"
 FRAME_INTERVAL_MS = 33          # ≈30fps
 MIN_TRAIN_SAMPLES = 8           # 少于这个数量训练没有意义
 MAX_READ_FAILURES = 30          # 连续读帧失败上限
-
-MODE_CAPTURE, MODE_TRAIN, MODE_RECOGNIZE = 0, 1, 2
 
 
 class TrainWorker(QObject):
@@ -84,7 +83,7 @@ class AppPresenter(QObject):
         self.recognizer = None          # 懒加载：没有 model.pth 时也能用采集功能
         self.controller = None
 
-        self.mode = MODE_CAPTURE
+        self.recognizing = False        # 识别开关，与采集、训练互斥
         self.label = 0
         self._read_failures = 0
         self._train_thread: QThread | None = None
@@ -97,6 +96,10 @@ class AppPresenter(QObject):
         self._connect_view()
         self._refresh_board()
         self._refresh_model_state()
+
+        # 阈值默认值只在 model 里定义一份，启动时推给 view 的六个输入框
+        lower, upper = get_thresholds()
+        self.window.set_thresholds(lower + upper)
 
     # ---------- 生命周期 ----------
 
@@ -123,40 +126,48 @@ class AppPresenter(QObject):
 
     def _connect_view(self) -> None:
         w = self.window
-        w.mode_changed.connect(self._on_mode_changed)
         w.record_toggled.connect(self._on_record_toggled)
+        w.recognize_toggled.connect(self._on_recognize_toggled)
         w.label_changed.connect(self._on_label_changed)
+        w.threshold_changed.connect(self._on_threshold_changed)
         w.train_requested.connect(self._on_train_requested)
         w.new_game_requested.connect(self._on_new_game_requested)
         w.column_clicked.connect(self._on_column_clicked)
 
-    @Slot(int)
-    def _on_mode_changed(self, index: int) -> None:
-        self.mode = index
-
-        # 离开采集模式时停止录制，并让按钮回到"开始采集"
-        if index != MODE_CAPTURE and self.capture.recording:
-            self.capture.stop()
-            self.window.set_recording(False)
-
-        # 进入识别模式前必须拿到模型，否则退回采集模式
-        if index == MODE_RECOGNIZE and not self._ensure_recognizer():
-            self.mode = MODE_CAPTURE
-            self.window.set_mode(MODE_CAPTURE)
-
     @Slot(bool)
     def _on_record_toggled(self, checked: bool) -> None:
+        """开始/停止采集。采集与识别、训练互斥。"""
         if not checked:
             self.capture.stop()
             return
-        if self.mode != MODE_CAPTURE:
+        if self._train_thread is not None:
             self.window.set_recording(False)
             return
-        try:
-            self.capture.start(self.label)
-        except ValueError as exc:
+        # 打开采集就先关掉识别
+        if self.recognizing:
+            self.recognizing = False
+            self.window.set_recognizing(False)
+        self.capture.start(self.label)
+        self.window.show_camera_info({"gesture": "—", "conf": None})
+
+    @Slot(bool)
+    def _on_recognize_toggled(self, checked: bool) -> None:
+        """开始/停止识别。识别与采集、训练互斥，且必须先有可用模型。"""
+        if not checked:
+            self.recognizing = False
+            self.window.show_camera_info({"gesture": "—", "conf": None})
+            return
+        if self._train_thread is not None:
+            self.window.set_recognizing(False)
+            return
+        if not self._ensure_recognizer():
+            self.window.set_recognizing(False)
+            return
+        # 打开识别就先关掉采集
+        if self.capture.recording:
+            self.capture.stop()
             self.window.set_recording(False)
-            self.window.show_error(str(exc))
+        self.recognizing = True
 
     @Slot(int)
     def _on_label_changed(self, index: int) -> None:
@@ -164,6 +175,11 @@ class AppPresenter(QObject):
         # 录制中切标签：立刻按新标签继续存，不打断录制
         if self.capture.recording:
             self.capture.start(index)
+
+    @Slot(list)
+    def _on_threshold_changed(self, values: list) -> None:
+        """view 改阈值 → 写回 model.segment，下一帧预览/采集立即生效。"""
+        set_thresholds(values[:3], values[3:])
 
     @Slot()
     def _on_new_game_requested(self) -> None:
@@ -190,32 +206,23 @@ class AppPresenter(QObject):
             return
         self._read_failures = 0
 
-        # ROI 只在 model 层算一次（Capture.hand_area），view 只按缩放比例画框
-        self.window.show_frame(frame, self.capture.hand_area(frame))
+        # 左侧预览：裁片原图 + 当前阈值下的 mask（裁剪规则仍只在 model 层）
+        crop = self.capture.crop_hand(frame)
+        self.window.show_frame(crop, segment(crop))
 
-        if self.mode == MODE_CAPTURE:
-            self._feed_capture(frame)
-        elif self.mode == MODE_RECOGNIZE:
-            self._feed_recognizer(frame)
+        info = self.capture.status()        # 已保存张数 / 录制状态
+        info["size"] = self.camera.size()
 
-        self._refresh_board()
-
-    def _feed_capture(self, frame) -> None:
         if self.capture.recording:
             self.capture.feed(frame)
-        info = self.capture.status()
-        info["size"] = self.camera.size()
-        self.window.show_camera_info(info)
+        elif self.recognizing and self.controller is not None:
+            # 分出胜负后不再识别，避免光标继续乱跑/无效落子
+            if not self.game.winner:
+                self.controller.feed_frame(frame)
+            info.update(self.controller.status())
 
-    def _feed_recognizer(self, frame) -> None:
-        if self.controller is None:
-            return
-        # 分出胜负后不再识别，避免光标继续乱跑/无效落子
-        if not self.game.winner:
-            self.controller.feed_frame(frame)
-        info = self.controller.status()
-        info["size"] = self.camera.size()
         self.window.show_camera_info(info)
+        self._refresh_board()
 
     def _refresh_board(self) -> None:
         snap = self.game.snapshot()
@@ -263,8 +270,7 @@ class AppPresenter(QObject):
     @Slot()
     def _on_train_requested(self) -> None:
         if self._train_thread is not None:
-            self.window.show_error("已有训练任务在运行，请等它结束。")
-            return
+            return      # 训练中再按 Space/R 直接忽略；按钮此时也已禁用
 
         if not DATASET_DIR.exists():
             self.window.show_error(f"找不到数据集目录：{DATASET_DIR}")
@@ -275,6 +281,13 @@ class AppPresenter(QObject):
                 f"训练图片只有 {samples} 张，至少需要 {MIN_TRAIN_SAMPLES} 张。"
                 "先在「采集」模式多录一些。")
             return
+
+        # 三个动作互斥：开训前先停掉采集和识别
+        if self.capture.recording:
+            self.capture.stop()
+        self.recognizing = False
+        self.window.set_recording(False)
+        self.window.set_recognizing(False)
 
         cfg = self.window.train_config()
         self.window.set_training(True, 0, cfg["epoch"])

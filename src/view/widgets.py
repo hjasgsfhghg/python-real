@@ -1,88 +1,70 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal, QPointF, QRectF, QSignalBlocker
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QGroupBox,
-    QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QSizePolicy, QSpinBox, QWidget,
+    QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+    QLabel, QProgressBar, QPushButton, QSizePolicy, QSpinBox, QWidget,
 )
 
 ROWS, COLS = 6, 7
-MODES = ("采集", "训练", "识别 / 游戏")
 GESTURES = ("Fist Left", "Fist Right", "Palm Down", "None")
 
-class CameraView(QLabel):
-    """显示摄像头帧，并按采集/识别的裁剪范围在画面上叠一个方框。
-
-    方框坐标由 presenter 用 model 层的 hand_area() 算好传进来（源图像素坐标），
-    view 只负责把源图坐标按当前等比缩放映射到控件坐标，保证"框"和"真正截下来的图"一致。
-    """
+class CameraView(QWidget):
+    """左下摄像头预览：左半是采集区域裁片，右半是 segment() 的 mask。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(480, 360)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setStyleSheet("background:#202124; color:#aaaaaa; border-radius:8px;")
-        self.setText("摄像头未打开")
-        self._pixmap: QPixmap | None = None
-        self._roi: tuple[int, int, int, int] | None = None
 
-    def set_frame(self, bgr, roi=None) -> None:
-        """bgr: HxWx3 的 numpy 数组（BGR）；roi: 源图坐标系下的 (x, y, w, h)。"""
-        if bgr is None:
+        self.left = QLabel("摄像头未打开")
+        self.right = QLabel("掩膜未生成")
+        for label in (self.left, self.right):
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setMinimumSize(220, 160)
+            label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            label.setStyleSheet(
+                "background:#202124; color:#aaaaaa; border-radius:8px;")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(self.left)
+        layout.addWidget(self.right)
+
+        self._pixmaps: list[QPixmap | None] = [None, None]
+
+    def set_frame(self, crop, mask) -> None:
+        """crop: 采集区域 BGR 原图；mask: segment() 返回的单通道 0/255 掩膜。"""
+        if crop is None or mask is None:
             return
-        height, width = bgr.shape[:2]
-        image = QImage(bgr.data, width, height, bgr.strides[0],
-                       QImage.Format.Format_BGR888)
-        # copy() 保证 QPixmap 不依赖 numpy 缓冲的生命周期
-        self._pixmap = QPixmap.fromImage(image.copy())
-        self._roi = roi
+        self._pixmaps[0] = self._to_pixmap(crop, QImage.Format.Format_BGR888)
+        self._pixmaps[1] = self._to_pixmap(mask, QImage.Format.Format_Grayscale8)
         self._rescale()
 
+    @staticmethod
+    def _to_pixmap(image, fmt) -> QPixmap:
+        height, width = image.shape[:2]
+        # 裁片是切片时行跨度大于宽度，QImage 不接受非连续缓冲
+        if not image.flags.c_contiguous:
+            image = image.copy()
+        # copy() 保证 QPixmap 不依赖 numpy 缓冲的生命周期
+        return QPixmap.fromImage(
+            QImage(image.data, width, height, image.strides[0], fmt).copy())
+
     def _rescale(self) -> None:
-        if self._pixmap is None:
-            return
-        self.setPixmap(self._pixmap.scaled(
-            self.size(),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        ))
+        for label, pixmap in zip((self.left, self.right), self._pixmaps):
+            if pixmap is not None:
+                label.setPixmap(pixmap.scaled(
+                    label.size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                ))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._rescale()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self._roi is None or self._pixmap is None:
-            return
-        shown = self.pixmap()
-        if shown is None or shown.isNull() or shown.width() == 0:
-            return
-
-        # KeepAspectRatio + AlignCenter：由显示尺寸反推缩放比例和留白偏移
-        scale = shown.width() / self._pixmap.width()
-        offset_x = (self.width() - shown.width()) / 2
-        offset_y = (self.height() - shown.height()) / 2
-        x, y, w, h = self._roi
-        rect = QRectF(offset_x + x * scale, offset_y + y * scale,
-                      w * scale, h * scale)
-
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(QColor("#39d353"))
-        pen.setWidth(2)
-        painter.setPen(pen)
-        painter.setBrush(QColor(57, 211, 83, 30))   # 淡淡的填充，不挡画面
-        painter.drawRoundedRect(rect, 6, 6)
-
-        font = painter.font()
-        font.setPointSize(9)
-        painter.setFont(font)
-        painter.setPen(QColor("#39d353"))
-        painter.drawText(QPointF(rect.left() + 6, rect.top() + 16), "采集区域")
 
 
 class BoardView(QWidget):
@@ -163,56 +145,97 @@ class BoardView(QWidget):
 
 
 class CameraInfoPanel(QGroupBox):
-    """左下：模式、采集控制、已存张数、实时手势。"""
+    """左下：采集/识别互斥开关、肤色阈值、标签选择与实时状态。
 
-    mode_changed = Signal(int)
+    采集和识别互斥由 presenter 统一保证；阈值改动通过 threshold_changed
+    实时交给 presenter，再由 presenter 写进 model.segment。
+    """
+
     record_toggled = Signal(bool)
+    recognize_toggled = Signal(bool)
     label_changed = Signal(int)
+    threshold_changed = Signal(list)     # [Y下, Cr下, Cb下, Y上, Cr上, Cb上]
 
     def __init__(self, parent=None):
         super().__init__("摄像头 / 采集", parent)
 
-        self.mode_box = QComboBox()
-        self.mode_box.addItems(MODES)
         self.label_box = QComboBox()
         self.label_box.addItems(GESTURES)
         self.record_button = QPushButton("开始采集")
         self.record_button.setCheckable(True)
+        self.recognize_button = QPushButton("开始识别")
+        self.recognize_button.setCheckable(True)
+        self.recognize_button.setToolTip(
+            "打开后用手势控制棋盘，需要先训练出 model.pth")
         self.count_label = QLabel("已保存 0 张")
         self.gesture_label = QLabel("手势：—")
         self.camera_label = QLabel("画面：—")
 
+        # YCrCb 肤色阈值：两行 × 三通道，初始值由 presenter 用 model 的默认值填
+        self.threshold_spins = []
+        for row in range(2):
+            for col in range(3):
+                spin = QSpinBox()
+                spin.setRange(0, 255)
+                spin.setToolTip(("下限" if row == 0 else "上限") + "（Y / Cr / Cb）")
+                spin.valueChanged.connect(self._emit_thresholds)
+                self.threshold_spins.append(spin)
+
         grid = QGridLayout()
-        grid.addWidget(QLabel("模式"), 0, 0)
-        grid.addWidget(self.mode_box, 0, 1)
-        grid.addWidget(QLabel("标签"), 1, 0)
-        grid.addWidget(self.label_box, 1, 1)
-        grid.addWidget(self.record_button, 2, 0, 1, 2)
-        grid.addWidget(self.count_label, 3, 0, 1, 2)
-        grid.addWidget(self.gesture_label, 4, 0, 1, 2)
-        grid.addWidget(self.camera_label, 5, 0, 1, 2)
-        grid.setRowStretch(6, 1)
+        grid.addWidget(QLabel("标签"), 0, 0)
+        grid.addWidget(self.label_box, 0, 1, 1, 3)
+        grid.addWidget(self.record_button, 1, 0, 1, 4)
+        grid.addWidget(self.recognize_button, 2, 0, 1, 4)
+        grid.addWidget(QLabel("肤色阈值 Y / Cr / Cb"), 3, 0, 1, 4)
+        grid.addWidget(QLabel("下限"), 4, 0)
+        grid.addWidget(QLabel("上限"), 5, 0)
+        for i, spin in enumerate(self.threshold_spins):
+            grid.addWidget(spin, 4 + i // 3, 1 + i % 3)
+        grid.addWidget(self.count_label, 6, 0, 1, 4)
+        grid.addWidget(self.gesture_label, 7, 0, 1, 4)
+        grid.addWidget(self.camera_label, 8, 0, 1, 4)
+        grid.setRowStretch(9, 1)
         self.setLayout(grid)
 
-        self.mode_box.currentIndexChanged.connect(self.mode_changed)
         self.label_box.currentIndexChanged.connect(self.label_changed)
         self.record_button.toggled.connect(self._on_record_toggled)
+        self.recognize_button.toggled.connect(self._on_recognize_toggled)
 
     def _on_record_toggled(self, checked: bool) -> None:
         self.record_button.setText("停止采集" if checked else "开始采集")
         self.record_toggled.emit(checked)
 
-    # 以下两个方法给 presenter 用，程序化修改控件时不回头触发信号
-    def set_mode(self, index: int) -> None:
-        blocker = QSignalBlocker(self.mode_box)
-        self.mode_box.setCurrentIndex(index)
-        del blocker
+    def _on_recognize_toggled(self, checked: bool) -> None:
+        self.recognize_button.setText("停止识别" if checked else "开始识别")
+        self.recognize_toggled.emit(checked)
 
+    def _emit_thresholds(self, _value: int = 0) -> None:
+        self.threshold_changed.emit([spin.value() for spin in self.threshold_spins])
+
+    # 以下方法给 presenter 用，程序化修改控件时不回头触发信号
     def set_recording(self, recording: bool) -> None:
         blocker = QSignalBlocker(self.record_button)
         self.record_button.setChecked(recording)
         self.record_button.setText("停止采集" if recording else "开始采集")
         del blocker
+
+    def set_recognizing(self, recognizing: bool) -> None:
+        blocker = QSignalBlocker(self.recognize_button)
+        self.recognize_button.setChecked(recognizing)
+        self.recognize_button.setText("停止识别" if recognizing else "开始识别")
+        del blocker
+
+    def set_thresholds(self, values: list) -> None:
+        for spin, value in zip(self.threshold_spins, values):
+            blocker = QSignalBlocker(spin)
+            spin.setValue(int(value))
+            del blocker
+
+    def set_busy(self, busy: bool) -> None:
+        """训练期间禁用采集/识别和阈值，避免三个动作同时进行、阈值中途被改。"""
+        for widget in (*self.threshold_spins, self.record_button,
+                       self.recognize_button, self.label_box):
+            widget.setEnabled(not busy)
 
     def update_info(self, info: dict) -> None:
         if "saved" in info:
@@ -255,6 +278,7 @@ class GameInfoPanel(QGroupBox):
         self.bs_box.setValue(16)
 
         self.train_button = QPushButton("开始训练")
+        self.train_button.setToolTip("快捷键：Space / R（采集、识别进行中会先被停掉）")
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
