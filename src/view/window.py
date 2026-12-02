@@ -61,14 +61,14 @@ class MainWindow(QMainWindow):
         self.game_info.new_game_requested.connect(self.new_game_requested)
         self.board_view.column_clicked.connect(self.column_clicked)
 
-        # Space / R 等同于点“开始训练”。用 WindowShortcut 是为了在焦点落在
-        # 任何按钮/下拉框上时都能触发；训练期间由 set_training 统一禁用。
-        self.train_shortcuts = []
+        # Space / R 等同于点“开始采集/停止采集”。用 WindowShortcut 是为了在
+        # 焦点落在任何按钮/下拉框上时都能触发；训练期间由 set_training 统一禁用。
+        self.record_shortcuts = []
         for key in (Qt.Key.Key_Space, Qt.Key.Key_R):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            shortcut.activated.connect(self.train_requested.emit)
-            self.train_shortcuts.append(shortcut)
+            shortcut.activated.connect(self._toggle_recording)
+            self.record_shortcuts.append(shortcut)
 
     # ---------- presenter -> view ----------
 
@@ -88,6 +88,12 @@ class MainWindow(QMainWindow):
     def set_recording(self, recording: bool) -> None:
         self.camera_info.set_recording(recording)
 
+    def _toggle_recording(self) -> None:
+        """Space/R：等价于点一次“开始采集/停止采集”。"""
+        button = self.camera_info.record_button
+        if button.isEnabled():
+            button.toggle()
+
     def set_recognizing(self, recognizing: bool) -> None:
         self.camera_info.set_recognizing(recognizing)
 
@@ -99,7 +105,7 @@ class MainWindow(QMainWindow):
         self.game_info.set_training(running, epoch, total, loss, acc)
         # 训练与采集/识别互斥：训练期间禁用这两个开关和快捷键
         self.camera_info.set_busy(running)
-        for shortcut in self.train_shortcuts:
+        for shortcut in self.record_shortcuts:
             shortcut.setEnabled(not running)
 
     def train_config(self) -> dict:

@@ -270,7 +270,7 @@ class AppPresenter(QObject):
     @Slot()
     def _on_train_requested(self) -> None:
         if self._train_thread is not None:
-            return      # 训练中再按 Space/R 直接忽略；按钮此时也已禁用
+            return      # 训练中重复触发直接忽略；按钮和快捷键此时都已禁用
 
         if not DATASET_DIR.exists():
             self.window.show_error(f"找不到数据集目录：{DATASET_DIR}")

@@ -163,6 +163,7 @@ class CameraInfoPanel(QGroupBox):
         self.label_box.addItems(GESTURES)
         self.record_button = QPushButton("开始采集")
         self.record_button.setCheckable(True)
+        self.record_button.setToolTip("快捷键：Space / R")
         self.recognize_button = QPushButton("开始识别")
         self.recognize_button.setCheckable(True)
         self.recognize_button.setToolTip(
@@ -278,7 +279,7 @@ class GameInfoPanel(QGroupBox):
         self.bs_box.setValue(16)
 
         self.train_button = QPushButton("开始训练")
-        self.train_button.setToolTip("快捷键：Space / R（采集、识别进行中会先被停掉）")
+        self.train_button.setToolTip("采集、识别进行中会先被自动停掉")
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
