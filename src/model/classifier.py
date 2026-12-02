@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 class GestureClassifier(nn.Sequential):
-    def __init__(self, num_classes=4):
+    def __init__(self):
         super().__init__()
 
         self.body = nn.Sequential(
@@ -30,7 +30,7 @@ class GestureClassifier(nn.Sequential):
             nn.ReLU(),
             nn.Linear(1024, 2048),
             nn.ReLU(),
-            nn.Linear(2048, num_classes)
+            nn.Linear(2048, 4)
         )
     def forward(self, x):
         for i, layer in enumerate(self.body):
