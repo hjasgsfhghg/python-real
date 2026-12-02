@@ -60,8 +60,9 @@ class MainWindow(QMainWindow):
 
     # ---------- presenter -> view ----------
 
-    def show_frame(self, bgr) -> None:
-        self.camera_view.set_frame(bgr)
+    def show_frame(self, bgr, roi=None) -> None:
+        """roi: 源图坐标系下的 (x, y, w, h)，由 presenter 从 model 层取来。"""
+        self.camera_view.set_frame(bgr, roi)
 
     def show_board(self, snapshot: dict) -> None:
         self.board_view.set_state(snapshot)

@@ -18,8 +18,8 @@ import cv2
 import numpy as np
 
 
-# 采样的三类手势（沿用老师代码里的名字，注意原代码 "Plam" 是拼写笔误）
-GESTURES = ("Fist", "Palm Up", "Palm Down")
+# 四类手势，顺序必须与 recognizer.GESTURES、dataset/<0..3> 文件夹一致
+GESTURES = ("Fist Left", "Fist Right", "Palm Down", "None")
 CAPTURE_INTERVAL = 0.5
 
 
@@ -110,7 +110,9 @@ class Capture:
         folder = self.data_dir / str(label)
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            filename = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".jpg"
+            # 带上序号：Windows 上 datetime 的 %f 分辨率不足，连续保存会撞名覆盖
+            filename = (datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                        + f"_{self.saved:06d}.jpg")
             cv2.imwrite(str(folder / filename), self.crop_hand(frame))
         except (OSError, cv2.error) as exc:
             self._recording = False

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal, QPointF, QRectF, QSignalBlocker
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QGroupBox,
     QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton,
@@ -10,10 +10,14 @@ from PySide6.QtWidgets import (
 
 ROWS, COLS = 6, 7
 MODES = ("采集", "训练", "识别 / 游戏")
-GESTURES = ("Fist", "Palm Up", "Palm Down")
+GESTURES = ("Fist Left", "Fist Right", "Palm Down", "None")
 
 class CameraView(QLabel):
-    """只负责显示一帧 BGR，并在窗口缩放时重新等比缩放。"""
+    """显示摄像头帧，并按采集/识别的裁剪范围在画面上叠一个方框。
+
+    方框坐标由 presenter 用 model 层的 hand_area() 算好传进来（源图像素坐标），
+    view 只负责把源图坐标按当前等比缩放映射到控件坐标，保证"框"和"真正截下来的图"一致。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -23,9 +27,10 @@ class CameraView(QLabel):
         self.setStyleSheet("background:#202124; color:#aaaaaa; border-radius:8px;")
         self.setText("摄像头未打开")
         self._pixmap: QPixmap | None = None
+        self._roi: tuple[int, int, int, int] | None = None
 
-    def set_frame(self, bgr) -> None:
-        """bgr: HxWx3 的 numpy 数组（BGR）。view 不 import numpy，只用它的属性。"""
+    def set_frame(self, bgr, roi=None) -> None:
+        """bgr: HxWx3 的 numpy 数组（BGR）；roi: 源图坐标系下的 (x, y, w, h)。"""
         if bgr is None:
             return
         height, width = bgr.shape[:2]
@@ -33,6 +38,7 @@ class CameraView(QLabel):
                        QImage.Format.Format_BGR888)
         # copy() 保证 QPixmap 不依赖 numpy 缓冲的生命周期
         self._pixmap = QPixmap.fromImage(image.copy())
+        self._roi = roi
         self._rescale()
 
     def _rescale(self) -> None:
@@ -47,6 +53,36 @@ class CameraView(QLabel):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._rescale()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._roi is None or self._pixmap is None:
+            return
+        shown = self.pixmap()
+        if shown is None or shown.isNull() or shown.width() == 0:
+            return
+
+        # KeepAspectRatio + AlignCenter：由显示尺寸反推缩放比例和留白偏移
+        scale = shown.width() / self._pixmap.width()
+        offset_x = (self.width() - shown.width()) / 2
+        offset_y = (self.height() - shown.height()) / 2
+        x, y, w, h = self._roi
+        rect = QRectF(offset_x + x * scale, offset_y + y * scale,
+                      w * scale, h * scale)
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor("#39d353"))
+        pen.setWidth(2)
+        painter.setPen(pen)
+        painter.setBrush(QColor(57, 211, 83, 30))   # 淡淡的填充，不挡画面
+        painter.drawRoundedRect(rect, 6, 6)
+
+        font = painter.font()
+        font.setPointSize(9)
+        painter.setFont(font)
+        painter.setPen(QColor("#39d353"))
+        painter.drawText(QPointF(rect.left() + 6, rect.top() + 16), "采集区域")
 
 
 class BoardView(QWidget):

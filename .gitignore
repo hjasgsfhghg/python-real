@@ -1,8 +1,8 @@
-﻿/.git
+/.git
 **/__pycache__/
 *.pyc
-src/dataset/
-src/model.pth
+src/model/dataset/
+src/model/model.pth
 .venv/
 venv/
 *.egg-info/
