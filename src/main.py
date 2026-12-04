@@ -19,13 +19,20 @@ if str(SRC_DIR) not in sys.path:
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from view.window import MainWindow  # noqa: E402
+from view.window_v2 import SimpleWindow # noqa: E402
 from presenter.presenter import AppPresenter  # noqa: E402
 
 
 def main() -> int:
     app = QApplication(sys.argv)
 
-    window = MainWindow()
+    mode = sys.argv[1] if len(sys.argv) > 1 else "default"
+
+    if mode == "simple":
+        window = SimpleWindow()
+    else:
+        window = MainWindow()
+    
     presenter = AppPresenter(window)
     # 退出时停定时器、关摄像头、收拾训练线程
     app.aboutToQuit.connect(presenter.shutdown)
