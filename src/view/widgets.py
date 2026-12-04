@@ -10,22 +10,18 @@ from PySide6.QtWidgets import (
 ROWS, COLS = 6, 7
 GESTURES = ("Fist Left", "Fist Right", "Palm Down", "None")
 
+# 左下角摄像头
 class CameraView(QWidget):
-    """左下摄像头预览：左半是采集区域裁片，右半是 segment() 的 mask。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(480, 360)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self.left = QLabel("摄像头未打开")
-        self.right = QLabel("掩膜未生成")
+        self.right = QLabel("mask未生成")
         for label in (self.left, self.right):
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label.setMinimumSize(220, 160)
             label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            label.setStyleSheet(
-                "background:#202124; color:#aaaaaa; border-radius:8px;")
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -35,10 +31,8 @@ class CameraView(QWidget):
 
         self._pixmaps: list[QPixmap | None] = [None, None]
 
+    # crop: 采集区域 BGR 原图；mask: segment() 返回的单通道 0/255 掩膜。
     def set_frame(self, crop, mask) -> None:
-        """crop: 采集区域 BGR 原图；mask: segment() 返回的单通道 0/255 掩膜。"""
-        if crop is None or mask is None:
-            return
         self._pixmaps[0] = self._to_pixmap(crop, QImage.Format.Format_BGR888)
         self._pixmaps[1] = self._to_pixmap(mask, QImage.Format.Format_Grayscale8)
         self._rescale()
@@ -66,47 +60,38 @@ class CameraView(QWidget):
         super().resizeEvent(event)
         self._rescale()
 
-
+# 左上 6*7棋盘
 class BoardView(QWidget):
-    """只负责画 6x7 棋盘；鼠标点击换算成列号发出去。"""
-
-    column_clicked = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(360, 320)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._snap: dict | None = None
-        self._cell = 0.0
-        self._left = 0.0
-        self._top = 0.0
+        self._snap = None
 
     def set_state(self, snapshot: dict) -> None:
         """snapshot 由 presenter 从 model 取出，包含 board/cursor/winner 等。"""
         self._snap = snapshot
         self.update()
 
+    # 样式
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#161a1f"))
 
         area = self.rect().adjusted(12, 12, -12, -12)
         cell = min(area.width() / COLS, area.height() / ROWS)
         width, height = cell * COLS, cell * ROWS
         left = area.left() + (area.width() - width) / 2
         top = area.top() + (area.height() - height) / 2
-        self._cell, self._left, self._top = cell, left, top
 
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#2b6cb0"))
         painter.drawRoundedRect(
             QRectF(left - 8, top - 8, width + 16, height + 16), 10, 10)
 
-        snap = self._snap or {}
-        board = snap.get("board") or tuple([0] * COLS for _ in range(ROWS))
-        cursor = snap.get("cursor", COLS // 2)
-        winner = snap.get("winner") or 0
+        snap = self._snap
+        board = snap["board"]
+        cursor = snap["cursor"]
+        winner = snap["winner"]
 
         # 候选列高亮
         if not winner:
@@ -127,30 +112,8 @@ class BoardView(QWidget):
                     painter.setBrush(colors[value])
                     painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
-        if winner:
-            painter.setPen(QColor("white"))
-            font = painter.font()
-            font.setPointSize(max(14, int(cell * 0.45)))
-            font.setBold(True)
-            painter.setFont(font)
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
-                             f"玩家 {winner} 获胜")
-
-    def mousePressEvent(self, event):
-        if self._cell <= 0:
-            return
-        col = int((event.position().x() - self._left) // self._cell)
-        if 0 <= col < COLS:
-            self.column_clicked.emit(col)
-
-
+# 右下
 class CameraInfoPanel(QGroupBox):
-    """左下：采集/识别互斥开关、肤色阈值、标签选择与实时状态。
-
-    采集和识别互斥由 presenter 统一保证；阈值改动通过 threshold_changed
-    实时交给 presenter，再由 presenter 写进 model.segment。
-    """
-
     record_toggled = Signal(bool)
     recognize_toggled = Signal(bool)
     label_changed = Signal(int)
@@ -163,11 +126,8 @@ class CameraInfoPanel(QGroupBox):
         self.label_box.addItems(GESTURES)
         self.record_button = QPushButton("开始采集")
         self.record_button.setCheckable(True)
-        self.record_button.setToolTip("快捷键：Space / R")
         self.recognize_button = QPushButton("开始识别")
         self.recognize_button.setCheckable(True)
-        self.recognize_button.setToolTip(
-            "打开后用手势控制棋盘，需要先训练出 model.pth")
         self.count_label = QLabel("已保存 0 张")
         self.gesture_label = QLabel("手势：—")
         self.camera_label = QLabel("画面：—")
@@ -218,22 +178,19 @@ class CameraInfoPanel(QGroupBox):
         blocker = QSignalBlocker(self.record_button)
         self.record_button.setChecked(recording)
         self.record_button.setText("停止采集" if recording else "开始采集")
-        del blocker
 
     def set_recognizing(self, recognizing: bool) -> None:
         blocker = QSignalBlocker(self.recognize_button)
         self.recognize_button.setChecked(recognizing)
         self.recognize_button.setText("停止识别" if recognizing else "开始识别")
-        del blocker
 
     def set_thresholds(self, values: list) -> None:
         for spin, value in zip(self.threshold_spins, values):
             blocker = QSignalBlocker(spin)
             spin.setValue(int(value))
-            del blocker
 
+    # 锁阈值
     def set_busy(self, busy: bool) -> None:
-        """训练期间禁用采集/识别和阈值，避免三个动作同时进行、阈值中途被改。"""
         for widget in (*self.threshold_spins, self.record_button,
                        self.recognize_button, self.label_box):
             widget.setEnabled(not busy)
@@ -250,9 +207,9 @@ class CameraInfoPanel(QGroupBox):
             width, height = info["size"]
             self.camera_label.setText(f"画面：{width} × {height}")
 
-
+# 右上
 class GameInfoPanel(QGroupBox):
-    """右下：棋局状态、模型状态、训练参数与进度。"""
+
 
     new_game_requested = Signal()
     train_requested = Signal()
@@ -282,7 +239,6 @@ class GameInfoPanel(QGroupBox):
         self.train_button.setToolTip("采集、识别进行中会先被自动停掉")
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
-        self.progress.setValue(0)
         self.progress_label = QLabel("未在训练")
 
         grid = QGridLayout()

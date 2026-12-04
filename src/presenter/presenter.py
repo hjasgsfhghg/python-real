@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
@@ -29,7 +30,11 @@ MODEL_PATH = MODEL_DIR / "model.pth"
 
 FRAME_INTERVAL_MS = 33          # ≈30fps
 MIN_TRAIN_SAMPLES = 8           # 少于这个数量训练没有意义
-MAX_READ_FAILURES = 30          # 连续读帧失败上限
+
+
+def _warn(message: str) -> None:
+    """界面不弹窗，失败原因只打到终端。"""
+    print(f"[warn] {message}", file=sys.stderr)
 
 
 class TrainWorker(QObject):
@@ -85,7 +90,6 @@ class AppPresenter(QObject):
 
         self.recognizing = False        # 识别开关，与采集、训练互斥
         self.label = 0
-        self._read_failures = 0
         self._train_thread: QThread | None = None
         self._train_worker: TrainWorker | None = None
 
@@ -106,7 +110,7 @@ class AppPresenter(QObject):
     def start(self) -> None:
         """打开摄像头并启动主循环。摄像头不可用时界面仍然可用。"""
         if not self.camera.open():
-            self.window.show_error("无法打开摄像头：请检查设备是否被占用，或在系统设置里允许应用访问摄像头。")
+            _warn("无法打开摄像头：请检查设备是否被占用，或在系统设置里允许应用访问摄像头。")
             return
         self.window.show_camera_info({"size": self.camera.size(), "saved": 0})
         self.timer.start()
@@ -114,8 +118,7 @@ class AppPresenter(QObject):
     def shutdown(self) -> None:
         """退出前收干净：停定时器、停采集、关摄像头、等训练线程。"""
         self.timer.stop()
-        if self.capture.recording:
-            self.capture.stop()
+        self.capture.stop()
         self.camera.close()
         thread = self._train_thread
         if thread is not None and thread.isRunning():
@@ -132,16 +135,12 @@ class AppPresenter(QObject):
         w.threshold_changed.connect(self._on_threshold_changed)
         w.train_requested.connect(self._on_train_requested)
         w.new_game_requested.connect(self._on_new_game_requested)
-        w.column_clicked.connect(self._on_column_clicked)
 
     @Slot(bool)
     def _on_record_toggled(self, checked: bool) -> None:
         """开始/停止采集。采集与识别、训练互斥。"""
         if not checked:
             self.capture.stop()
-            return
-        if self._train_thread is not None:
-            self.window.set_recording(False)
             return
         # 打开采集就先关掉识别
         if self.recognizing:
@@ -156,9 +155,6 @@ class AppPresenter(QObject):
         if not checked:
             self.recognizing = False
             self.window.show_camera_info({"gesture": "—", "conf": None})
-            return
-        if self._train_thread is not None:
-            self.window.set_recognizing(False)
             return
         if not self._ensure_recognizer():
             self.window.set_recognizing(False)
@@ -188,23 +184,13 @@ class AppPresenter(QObject):
             self.controller.reset()
         self._refresh_board()
 
-    @Slot(int)
-    def _on_column_clicked(self, col: int) -> None:
-        if self.game.play_column(col):
-            self._refresh_board()
-
     # ---------- 摄像头主循环 ----------
 
     @Slot()
     def _on_frame(self) -> None:
         frame = self.camera.read()
         if frame is None:
-            self._read_failures += 1
-            if self._read_failures == MAX_READ_FAILURES:
-                self.timer.stop()
-                self.window.show_error("摄像头连续读帧失败，已停止预览。请检查设备后重启程序。")
             return
-        self._read_failures = 0
 
         # 左侧预览：裁片原图 + 当前阈值下的 mask（裁剪规则仍只在 model 层）
         crop = self.capture.crop_hand(frame)
@@ -215,7 +201,7 @@ class AppPresenter(QObject):
 
         if self.capture.recording:
             self.capture.feed(frame)
-        elif self.recognizing and self.controller is not None:
+        elif self.recognizing:
             # 分出胜负后不再识别，避免光标继续乱跑/无效落子
             if not self.game.winner:
                 self.controller.feed_frame(frame)
@@ -236,13 +222,9 @@ class AppPresenter(QObject):
     # ---------- 模型 ----------
 
     def _ensure_recognizer(self) -> bool:
-        """按需加载 model.pth；失败时提示用户并返回 False。"""
+        """按需加载 model.pth；失败时打印原因并返回 False。"""
         if self.controller is not None:
             return True
-        if not MODEL_PATH.exists():
-            self.window.show_error(
-                "还没有模型文件。请先在「采集」模式收集图片，再切到「训练」模式训练。")
-            return False
         try:
             from model.recognizer import GestureController, GestureRecognizer
 
@@ -251,7 +233,7 @@ class AppPresenter(QObject):
         except Exception as exc:
             self.recognizer = None
             self.controller = None
-            self.window.show_error(f"模型加载失败：{type(exc).__name__}: {exc}")
+            _warn(f"模型加载失败：{type(exc).__name__}: {exc}")
             return False
         self._refresh_model_state()
         return True
@@ -272,14 +254,10 @@ class AppPresenter(QObject):
         if self._train_thread is not None:
             return      # 训练中重复触发直接忽略；按钮和快捷键此时都已禁用
 
-        if not DATASET_DIR.exists():
-            self.window.show_error(f"找不到数据集目录：{DATASET_DIR}")
-            return
         samples = sum(1 for _ in DATASET_DIR.glob("**/*.jpg"))
         if samples < MIN_TRAIN_SAMPLES:
-            self.window.show_error(
-                f"训练图片只有 {samples} 张，至少需要 {MIN_TRAIN_SAMPLES} 张。"
-                "先在「采集」模式多录一些。")
+            _warn(f"训练图片只有 {samples} 张，至少需要 {MIN_TRAIN_SAMPLES} 张，"
+                  "先在「采集」模式多录一些。")
             return
 
         # 三个动作互斥：开训前先停掉采集和识别
@@ -324,7 +302,7 @@ class AppPresenter(QObject):
     @Slot(str)
     def _on_train_failed(self, message: str) -> None:
         self.window.set_training(False, 0, 0)
-        self.window.show_error(f"训练失败：{message}")
+        _warn(f"训练失败：{message}")
 
     @Slot()
     def _on_train_thread_finished(self) -> None:

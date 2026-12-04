@@ -2,9 +2,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (
-    QGridLayout, QMainWindow, QMessageBox, QWidget,
-)
+from PySide6.QtWidgets import QGridLayout, QMainWindow, QWidget
 
 from view.widgets import CameraView, BoardView, CameraInfoPanel, GameInfoPanel
 
@@ -17,7 +15,6 @@ class MainWindow(QMainWindow):
     threshold_changed = Signal(list)     # [Y下, Cr下, Cb下, Y上, Cr上, Cb上]
     train_requested = Signal()
     new_game_requested = Signal()
-    column_clicked = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -45,13 +42,6 @@ class MainWindow(QMainWindow):
         container.setLayout(layout)
         self.setCentralWidget(container)
 
-        self.setStyleSheet(
-            "QMainWindow, QWidget { background:#0d1117; color:#e6edf3; }"
-            "QGroupBox { border:1px solid #30363d; border-radius:6px; margin-top:10px; }"
-            "QGroupBox::title { subcontrol-origin: margin; left:10px; padding:0 4px; }"
-            "QPushButton { padding:6px 10px; }"
-        )
-
         # 子控件信号 → 窗口信号（冒泡，presenter 不需要认识子控件）
         self.camera_info.record_toggled.connect(self.record_toggled)
         self.camera_info.recognize_toggled.connect(self.recognize_toggled)
@@ -59,7 +49,6 @@ class MainWindow(QMainWindow):
         self.camera_info.threshold_changed.connect(self.threshold_changed)
         self.game_info.train_requested.connect(self.train_requested)
         self.game_info.new_game_requested.connect(self.new_game_requested)
-        self.board_view.column_clicked.connect(self.column_clicked)
 
         # Space / R 等同于点“开始采集/停止采集”。用 WindowShortcut 是为了在
         # 焦点落在任何按钮/下拉框上时都能触发；训练期间由 set_training 统一禁用。
@@ -110,6 +99,3 @@ class MainWindow(QMainWindow):
 
     def train_config(self) -> dict:
         return self.game_info.train_config()
-
-    def show_error(self, message: str) -> None:
-        QMessageBox.warning(self, "错误", message)
