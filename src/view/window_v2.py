@@ -17,7 +17,6 @@ class SimpleWindow(QMainWindow):
     threshold_changed = Signal(list)     # [Y下, Cr下, Cb下, Y上, Cr上, Cb上]
     train_requested = Signal()
     new_game_requested = Signal()
-    column_clicked = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -50,9 +49,6 @@ class SimpleWindow(QMainWindow):
             "QGroupBox::title { subcontrol-origin: margin; left:10px; padding:0 4px; }"
             "QPushButton { padding:6px 10px; }"
         )
-
-        # 子控件信号 → 窗口信号（冒泡，presenter 不需要认识子控件）
-        self.board_view.column_clicked.connect(self.column_clicked)
 
     # ---------- presenter -> view ----------
 
